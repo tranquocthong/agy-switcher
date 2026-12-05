@@ -19,11 +19,11 @@ npm install -g agyw
 ## Usage
 
 ```sh
-agyw exec <name> [agy args...]   # run agy as profile <name> (created on first use)
-agyw run  <name> [agy args...]   # alias of exec
-agyw list                        # profiles and whether each is logged in
-agyw remove <name> --yes         # delete a profile (login and history included)
-agyw doctor [--fix]              # check every profile is properly isolated
+agyw exec <name> [--share-sessions] [agy args...]   # run agy as profile <name> (created on first use)
+agyw run  <name> [--share-sessions] [agy args...]   # alias of exec
+agyw list                                           # profiles and whether each is logged in
+agyw remove <name> --yes                            # delete a profile (login and isolated state included)
+agyw doctor [--fix] [--share-sessions]              # check every profile is properly isolated
 ```
 
 ## Typical workflow: two or more accounts
@@ -70,8 +70,24 @@ Notes:
   what isolates the accounts. `agyw doctor` flags a profile that has a `Library`.
 - Your dotfiles (`.gitconfig`, `.ssh`, `.config`, ...) are symlinked into the profile
   home so `git`, `ssh`, `node` and friends keep working.
-- Only `skills/`, `hooks/` and `knowledge/` are shared between profiles (symlinks to
-  `~/.agyw/shared/`). Conversations and cache are per account.
+- Only `skills/`, `hooks/` and `knowledge/` are shared between profiles by default (symlinks to
+  `~/.agyw/shared/`). Conversations and cache are per account unless session sharing is enabled.
+
+### Sharing sessions across accounts (opt-in)
+
+If you want sessions created under `agyw` profiles to remain visible to default `agy`,
+session viewers (such as `agentsview`), or IDE session history (such as Orca), and be
+resumable from any profile, opt in via any of:
+
+- CLI flag: `agyw exec <name> --share-sessions [agy args...]` (and `agyw doctor --share-sessions [--fix]`)
+- Environment variable: `AGYW_SHARE_SESSIONS=1` (overrides `settings.json`; `0`/`false` disables)
+- Persistent config: create `~/.agyw/settings.json` with `{"shareSessions": true}`
+
+When enabled, `conversations/`, `brain/`, `annotations/`, `presence/`, and `history.jsonl`
+are symlinked directly to `~/.gemini/antigravity-cli/`. Account credentials
+(`antigravity-oauth-token`), `cache/` (per-account project IDs), `implicit/`,
+`settings.json`, and `conversation_summaries.db` (a top-level WAL SQLite database that must
+not be single-file symlinked across paths) remain strictly isolated per profile.
 
 ### Known limits
 

@@ -20,10 +20,11 @@ for (const name of ['exec', 'run'] as const) {
       name === 'exec'
         ? 'Run agy in the isolated HOME of profile <name> (created on first use)'
         : 'Alias of exec',
-    );
+    )
+    .option('--share-sessions', 'Share agy session storage with the default HOME (keeps auth/cache isolated)');
   cmd.allowUnknownOption(true);
-  cmd.action((profile: string, _opts: unknown, c: Command) => {
-    execCommand(profile, c.args.slice(1));
+  cmd.action((profile: string, opts: { shareSessions?: boolean }, c: Command) => {
+    execCommand(profile, c.args.slice(1), opts);
   });
 }
 
@@ -40,6 +41,7 @@ program
   .command('doctor')
   .description('Check every profile is properly isolated')
   .option('--fix', 'Re-create shared links and passthrough, drop a Library symlink')
+  .option('--share-sessions', 'Check/repair shared session links against the default HOME')
   .action(doctorCommand);
 
 // Swap-mode commands, removed in 0.3.0: keep a clear message instead of "unknown command".

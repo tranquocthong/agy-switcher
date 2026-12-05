@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, lstat, readlink, readFile, symlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { IsolatedHome } from '../IsolatedHome.js';
+import { IsolatedHome, resolveShareSessions } from '../IsolatedHome.js';
 
 let root: string;
 let agywDir: string;
@@ -180,5 +180,69 @@ describe('IsolatedHome.diagnose() / repair()', () => {
     await rm(skills, { force: true });
     await mkdir(skills);
     expect((await iso.diagnose('work')).join('\n')).toContain('shared link');
+  });
+});
+
+describe('IsolatedHome with shareSessions enabled', () => {
+  it('links session storage to realHome/.gemini/antigravity-cli while keeping auth and cache isolated', async () => {
+    const sharedIso = new IsolatedHome(agywDir, realHome, undefined, { shareSessions: true });
+    const home = await sharedIso.prepare('work');
+    const agyDir = join(home, '.gemini', 'antigravity-cli');
+    const realAgyDir = join(realHome, '.gemini', 'antigravity-cli');
+
+    expect(await readlink(join(agyDir, 'skills'))).toBe(join(agywDir, 'shared', 'skills'));
+    for (const item of ['conversations', 'brain', 'annotations', 'presence', 'history.jsonl']) {
+      expect(await readlink(join(agyDir, item))).toBe(join(realAgyDir, item));
+    }
+    expect(await exists(join(agyDir, 'cache'))).toBe(false);
+    expect(await exists(join(agyDir, 'antigravity-oauth-token'))).toBe(false);
+    expect(await exists(join(agyDir, 'conversation_summaries.db'))).toBe(false);
+    expect(await sharedIso.diagnose('work')).toEqual([]);
+  });
+
+  it('flags a shared session directory replaced by a real directory and repairs it', async () => {
+    const sharedIso = new IsolatedHome(agywDir, realHome, undefined, { shareSessions: true });
+    const home = await sharedIso.prepare('work');
+    const conv = join(home, '.gemini', 'antigravity-cli', 'conversations');
+    await rm(conv, { force: true });
+    await mkdir(conv);
+    expect((await sharedIso.diagnose('work')).join('\n')).toContain('shared link');
+
+    await sharedIso.repair('work');
+    expect(await sharedIso.diagnose('work')).toEqual([]);
+    expect(await readlink(conv)).toBe(join(realHome, '.gemini', 'antigravity-cli', 'conversations'));
+  });
+
+  it('remove() never deletes shared sessions in realHome', async () => {
+    const sharedIso = new IsolatedHome(agywDir, realHome, undefined, { shareSessions: true });
+    await sharedIso.prepare('work');
+    const realConvFile = join(realHome, '.gemini', 'antigravity-cli', 'conversations', 'test.db');
+    await writeFile(realConvFile, 'session-data', 'utf-8');
+
+    await sharedIso.remove('work');
+
+    expect(await readFile(realConvFile, 'utf-8')).toBe('session-data');
+  });
+});
+
+describe('resolveShareSessions()', () => {
+  it('defaults to false when unset', async () => {
+    expect(await resolveShareSessions(agywDir, { env: {} })).toBe(false);
+  });
+
+  it('reads shareSessions from agywDir/settings.json', async () => {
+    await mkdir(agywDir, { recursive: true });
+    await writeFile(join(agywDir, 'settings.json'), JSON.stringify({ shareSessions: true }), 'utf-8');
+    expect(await resolveShareSessions(agywDir, { env: {} })).toBe(true);
+  });
+
+  it('lets AGYW_SHARE_SESSIONS override settings.json and CLI flag override env', async () => {
+    await mkdir(agywDir, { recursive: true });
+    await writeFile(join(agywDir, 'settings.json'), JSON.stringify({ shareSessions: true }), 'utf-8');
+    expect(await resolveShareSessions(agywDir, { env: { AGYW_SHARE_SESSIONS: '0' } })).toBe(false);
+    expect(await resolveShareSessions(agywDir, { env: { AGYW_SHARE_SESSIONS: 'false' } })).toBe(false);
+    expect(await resolveShareSessions(agywDir, { cliFlag: true, env: { AGYW_SHARE_SESSIONS: '0' } })).toBe(true);
+    expect(await resolveShareSessions(agywDir, { env: { AGYW_SHARE_SESSIONS: '1' } })).toBe(true);
+    expect(await resolveShareSessions(agywDir, { env: { AGYW_SHARE_SESSIONS: 'true' } })).toBe(true);
   });
 });

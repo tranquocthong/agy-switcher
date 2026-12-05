@@ -1,16 +1,22 @@
 import { spawn } from 'child_process';
 import { homedir } from 'os';
 import { join } from 'path';
-import { IsolatedHome } from '../core/IsolatedHome.js';
+import { IsolatedHome, resolveShareSessions } from '../core/IsolatedHome.js';
 import { AgywError } from '../utils/errors.js';
 import { handleError } from '../utils/cli-helpers.js';
 
 const agywDir = () => join(homedir(), '.agyw');
-const isolated = () => new IsolatedHome(agywDir(), homedir());
+const isolated = (shareSessions = false) =>
+  new IsolatedHome(agywDir(), homedir(), undefined, { shareSessions });
 
-export async function execCommand(name: string, extraArgs: string[]): Promise<void> {
+export async function execCommand(
+  name: string,
+  extraArgs: string[],
+  opts: { shareSessions?: boolean } = {},
+): Promise<void> {
   try {
-    const iso = isolated();
+    const shareSessions = await resolveShareSessions(agywDir(), { cliFlag: opts.shareSessions });
+    const iso = isolated(shareSessions);
     await iso.prepare(name);
 
     if (process.platform !== 'darwin') {
@@ -62,9 +68,10 @@ export async function removeCommand(name: string, opts: { yes?: boolean }): Prom
   }
 }
 
-export async function doctorCommand(opts: { fix?: boolean }): Promise<void> {
+export async function doctorCommand(opts: { fix?: boolean; shareSessions?: boolean }): Promise<void> {
   try {
-    const iso = isolated();
+    const shareSessions = await resolveShareSessions(agywDir(), { cliFlag: opts.shareSessions });
+    const iso = isolated(shareSessions);
     const homes = await iso.list();
     if (homes.length === 0) {
       process.stdout.write('No profiles yet. Create one with: agyw exec <name>\n');

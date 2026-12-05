@@ -1,14 +1,48 @@
-import { mkdir, readdir, lstat, symlink, rm, unlink } from 'fs/promises';
+import { mkdir, open, readFile, readdir, lstat, symlink, rm, unlink } from 'fs/promises';
 import { join } from 'path';
 import { SymlinkEngine } from './SymlinkEngine.js';
 import { AgywError } from '../utils/errors.js';
 
 export const HOME_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 
-// Only configuration-like items are shared across isolated homes. Conversations,
-// cache and implicit context are account-bound (cache holds per-account project
-// ids), so each isolated home keeps its own.
+// By default, only configuration-like items are shared across isolated homes.
+// Account credentials, cache (per-account project ids), implicit context,
+// settings.json, and conversation_summaries.db (top-level WAL SQLite DB) stay
+// isolated per home.
 export const ISOLATED_SHARED_ITEMS = ['skills/', 'hooks/', 'knowledge/'];
+
+// Opt-in session storage items shared directly with realHome/.gemini/antigravity-cli
+// when shareSessions is enabled, so agyw sessions remain visible to default agy,
+// agentsview, and Orca and can be resumed across profiles.
+export const SESSION_SHARED_ITEMS = [
+  'conversations/',
+  'brain/',
+  'annotations/',
+  'presence/',
+  'history.jsonl',
+];
+
+export interface IsolatedHomeOptions {
+  shareSessions?: boolean;
+  sessionSharedItems?: string[];
+}
+
+export async function resolveShareSessions(
+  agywDir: string,
+  opts: { cliFlag?: boolean; env?: NodeJS.ProcessEnv } = {},
+): Promise<boolean> {
+  if (opts.cliFlag === true) return true;
+  const envVal = (opts.env ?? process.env).AGYW_SHARE_SESSIONS?.trim().toLowerCase();
+  if (envVal === '1' || envVal === 'true') return true;
+  if (envVal === '0' || envVal === 'false') return false;
+  try {
+    const raw = await readFile(join(agywDir, 'settings.json'), 'utf-8');
+    const parsed = JSON.parse(raw) as { shareSessions?: unknown };
+    return parsed.shareSessions === true;
+  } catch {
+    return false;
+  }
+}
 
 // Never pass these through from the real HOME:
 // - .gemini: each isolated home owns its own agy state.
@@ -24,11 +58,22 @@ const PASSTHROUGH_EXCLUDE = new Set(['.gemini', 'Library', '.agyw', '.Trash', '.
  * ~/.gemini and global keychain slot. Several accounts can run side by side.
  */
 export class IsolatedHome {
+  private shareSessions: boolean;
+  private sessionSharedItems: string[];
+
   constructor(
     private agywDir: string,
     private realHome: string,
     private sharedItems: string[] = ISOLATED_SHARED_ITEMS,
-  ) {}
+    options: IsolatedHomeOptions = {},
+  ) {
+    this.shareSessions = options.shareSessions ?? false;
+    this.sessionSharedItems = options.sessionSharedItems ?? SESSION_SHARED_ITEMS;
+  }
+
+  private realAgyDir(): string {
+    return join(this.realHome, '.gemini', 'antigravity-cli');
+  }
 
   homeDir(name: string): string {
     return join(this.agywDir, 'homes', name);
@@ -48,6 +93,15 @@ export class IsolatedHome {
     await mkdir(agyDir, { recursive: true });
 
     await new SymlinkEngine(agyDir, join(this.agywDir, 'shared'), this.sharedItems).repair();
+    if (this.shareSessions) {
+      const realAgyDir = this.realAgyDir();
+      await mkdir(realAgyDir, { recursive: true });
+      if (this.sessionSharedItems.includes('history.jsonl')) {
+        const fh = await open(join(realAgyDir, 'history.jsonl'), 'a');
+        await fh.close();
+      }
+      await new SymlinkEngine(agyDir, realAgyDir, this.sessionSharedItems).repair();
+    }
     await this.passthrough(home);
     return home;
   }
@@ -122,12 +176,22 @@ export class IsolatedHome {
     if (!gem) issues.push('.gemini is missing');
     else if (gem.isSymbolicLink()) issues.push('.gemini is a symlink to the real one (state is not isolated)');
 
+    const agyDir = join(home, '.gemini', 'antigravity-cli');
     const health = await new SymlinkEngine(
-      join(home, '.gemini', 'antigravity-cli'),
+      agyDir,
       join(this.agywDir, 'shared'),
       this.sharedItems,
     ).checkHealth();
-    if (health.broken > 0) issues.push(`${health.broken} shared link(s) broken or replaced by real files`);
+    let broken = health.broken;
+    if (this.shareSessions) {
+      const sessionHealth = await new SymlinkEngine(
+        agyDir,
+        this.realAgyDir(),
+        this.sessionSharedItems,
+      ).checkHealth();
+      broken += sessionHealth.broken;
+    }
+    if (broken > 0) issues.push(`${broken} shared link(s) broken or replaced by real files`);
     return issues;
   }
 
